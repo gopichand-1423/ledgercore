@@ -1,11 +1,12 @@
 {
-  "name": "LedgerCore (Java 21 / Spring Boot)",
-  "image": "maven:3.9-eclipse-temurin-21",
+  "name": "LedgerCore (Java 25 / Spring Boot)",
+  "image": "maven:3.9-eclipse-temurin-25",
   "features": {
     "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {
       "version": "latest",
       "enableMoby": true
-    }
+    },
+    "ghcr.io/devcontainers/features/github-cli:1": {}
   },
   "customizations": {
     "vscode": {
@@ -22,7 +23,7 @@
       "settings": {
         "java.configuration.runtimes": [
           {
-            "name": "JavaSE-21",
+            "name": "JavaSE-25",
             "path": "/opt/java/openjdk",
             "default": true
           }
@@ -61,5 +62,5 @@
     }
   },
   "remoteUser": "root",
-  "postCreateCommand": "mvn -version"
+  "postCreateCommand": "apt-get update && apt-get install -y unzip && java -version && mvn -version"
 }

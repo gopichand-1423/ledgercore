@@ -1,0 +1,43 @@
+# LedgerCore engineering rules
+
+High-concurrency double-entry ledger and clearing engine.
+Java 25, Spring Boot 4.2.1, PostgreSQL 16, Flyway, Maven.
+
+## Commands
+- `mvn -B verify`: unit tests (`*Test`, Surefire) and integration tests (`*IT`, Failsafe; needs Docker)
+- `docker compose up -d`: local PostgreSQL, Redis, Kafka
+
+## Money
+- Amounts are `BIGINT` minor units (`long` in Java), always > 0, with an explicit `DEBIT`/`CREDIT`.
+- Never `float` or `double`. Use `Math.addExact` and friends so overflow fails loudly.
+- One currency per journal entry. FX goes through explicit clearing accounts.
+
+## Ledger
+- Entries are POSTED-only and immutable. Correct with a new reversing entry (`reverses_entry_id`).
+- Insert an entry and all its lines in ONE database transaction.
+- PostgreSQL is the final authority. Never weaken, disable or work around a constraint or trigger.
+- `allow_negative` is true only for system, clearing and contra accounts.
+- Balance sign: ASSET/EXPENSE = debits - credits; LIABILITY/EQUITY/REVENUE = credits - debits.
+
+## Concurrency (Phase 1 onwards)
+- Lock accounts with `SELECT ... FOR UPDATE` in one global order before posting.
+- Order by id in SQL, or by canonical UUID string in Java. Do NOT use `UUID.compareTo`:
+  it compares signed longs and disagrees with PostgreSQL's ordering.
+
+## Persistence
+- Schema changes only through new Flyway migrations. Never edit an applied one.
+- `ddl-auto=validate`, `open-in-view=false`.
+- Ledger entities must be insert-only (`@Immutable`); no cascading updates or deletes.
+
+## Spring Boot 4 / Testcontainers 2
+- Focused starters (`spring-boot-starter-webmvc`, `-flyway`, ...).
+- `org.testcontainers:testcontainers-*` artifacts; `org.testcontainers.postgresql.PostgreSQLContainer`.
+- Jackson 3 (`tools.jackson.*`), JUnit Jupiter 6.
+- No H2 and no database mocks. Do not add `.devcontainer/`.
+
+## Testing
+- Every DB invariant has a test that proves rejection, asserting the SQLSTATE.
+- Tests that depend on commit-time triggers must not be `@Transactional`.
+
+## Process
+- One phase at a time; the next starts only after CI is green.
