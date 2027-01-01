@@ -1,164 +1,192 @@
--- LedgerCore Initial Schema Migration
--- Flyway V1: Core Double-Entry Ledger, Idempotency, Transactional Outbox, and Inbox
+-- LedgerCore V1: double-entry schema and database-enforced invariants.
+--
+-- Custom SQLSTATEs raised by the triggers:
+--   LC001  journal entry is not balanced
+--   LC002  journal entry has fewer than 2 lines
+--   LC003  UPDATE / DELETE / TRUNCATE on an immutable ledger table
+--   LC004  line added to a journal entry not created by this transaction
+--
+-- Trigger functions schema-qualify every table so that a session's temporary
+-- table cannot shadow the real one.
 
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-
--- 1. ACCOUNTS TABLE
-CREATE TABLE accounts (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    account_id UUID GENERATED ALWAYS AS (id) STORED,
-    account_number VARCHAR(64) NOT NULL UNIQUE,
-    account_type VARCHAR(20) NOT NULL CHECK (account_type IN ('ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE')),
-    currency CHAR(3) NOT NULL,
-    balance_paise BIGINT NOT NULL DEFAULT 0,
-    pending_balance_paise BIGINT NOT NULL DEFAULT 0,
-    held_balance BIGINT GENERATED ALWAYS AS (pending_balance_paise) STORED,
-    available_balance BIGINT GENERATED ALWAYS AS (balance_paise - pending_balance_paise) STORED,
-    status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'FROZEN', 'CLOSED')),
-    version BIGINT NOT NULL DEFAULT 0,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT chk_positive_balance CHECK (account_type != 'ASSET' OR balance_paise >= 0)
+CREATE TABLE public.accounts (
+    id             UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+    code           VARCHAR(64)  NOT NULL,
+    name           VARCHAR(200) NOT NULL,
+    account_type   VARCHAR(16)  NOT NULL,
+    currency       VARCHAR(3)   NOT NULL,
+    allow_negative BOOLEAN      NOT NULL DEFAULT FALSE,
+    created_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT uq_accounts_code UNIQUE (code),
+    -- Target of the composite FK that pins a line to its account's currency.
+    CONSTRAINT uq_accounts_id_currency UNIQUE (id, currency),
+    CONSTRAINT ck_accounts_type
+        CHECK (account_type IN ('ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE')),
+    CONSTRAINT ck_accounts_currency CHECK (currency ~ '^[A-Z]{3}$')
 );
 
-CREATE INDEX idx_accounts_account_id ON accounts (account_id);
-CREATE INDEX idx_accounts_status ON accounts (status);
-CREATE INDEX idx_accounts_currency ON accounts (currency);
-
--- 2. JOURNAL ENTRIES TABLE
-CREATE TABLE journal_entries (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    idempotency_key VARCHAR(128) NOT NULL UNIQUE,
-    payload_hash VARCHAR(64),
-    entry_type VARCHAR(32) NOT NULL CHECK (entry_type IN ('TRANSFER', 'CLEARING', 'SETTLEMENT', 'FEE', 'REVERSAL', 'HOLD', 'CAPTURE')),
-    status VARCHAR(20) NOT NULL DEFAULT 'POSTED' CHECK (status IN ('PENDING', 'POSTED', 'COMMITTED', 'REVERSED')),
-    description TEXT,
-    reference_id UUID REFERENCES journal_entries(id),
-    reverses_entry_id UUID REFERENCES journal_entries(id),
-    posted_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+CREATE TABLE public.journal_entries (
+    id                UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+    currency          VARCHAR(3)   NOT NULL,
+    description       VARCHAR(500) NOT NULL,
+    reverses_entry_id UUID,
+    created_at        TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    -- Top-level id of the inserting transaction. Set by trigger, never by the client.
+    created_xid       XID8         NOT NULL DEFAULT pg_current_xact_id(),
+    CONSTRAINT uq_journal_entries_id_currency UNIQUE (id, currency),
+    -- An entry can be reversed at most once.
+    CONSTRAINT uq_journal_entries_reverses UNIQUE (reverses_entry_id),
+    CONSTRAINT ck_journal_entries_currency CHECK (currency ~ '^[A-Z]{3}$'),
+    CONSTRAINT ck_journal_entries_not_self_reversal CHECK (reverses_entry_id <> id),
+    -- A reversal must use the same currency as the entry it reverses.
+    CONSTRAINT fk_journal_entries_reverses
+        FOREIGN KEY (reverses_entry_id, currency)
+        REFERENCES public.journal_entries (id, currency)
 );
 
-CREATE INDEX idx_journal_entries_idempotency ON journal_entries (idempotency_key);
-CREATE INDEX idx_journal_entries_reference_id ON journal_entries (reference_id) WHERE reference_id IS NOT NULL;
-CREATE INDEX idx_journal_entries_reverses_id ON journal_entries (reverses_entry_id) WHERE reverses_entry_id IS NOT NULL;
-CREATE INDEX idx_journal_entries_posted_at ON journal_entries (posted_at DESC);
-
--- 3. LEDGER LINES TABLE (Individual Debit and Credit Legs)
-CREATE TABLE ledger_lines (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    entry_id UUID NOT NULL REFERENCES journal_entries(id) ON DELETE RESTRICT,
-    account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
-    direction VARCHAR(6) NOT NULL CHECK (direction IN ('DEBIT', 'CREDIT')),
-    amount_paise BIGINT NOT NULL CHECK (amount_paise > 0),
-    balance_after_paise BIGINT NOT NULL,
-    sequence_number INT NOT NULL DEFAULT 1,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+CREATE TABLE public.ledger_lines (
+    id               UUID       PRIMARY KEY DEFAULT gen_random_uuid(),
+    journal_entry_id UUID       NOT NULL,
+    account_id       UUID       NOT NULL,
+    currency         VARCHAR(3) NOT NULL,
+    direction        VARCHAR(6) NOT NULL,
+    amount           BIGINT     NOT NULL,
+    CONSTRAINT ck_ledger_lines_direction CHECK (direction IN ('DEBIT', 'CREDIT')),
+    CONSTRAINT ck_ledger_lines_amount_positive CHECK (amount > 0),
+    -- Together these force line currency = entry currency = account currency.
+    -- The second also stops an account's currency changing once it has lines.
+    CONSTRAINT fk_ledger_lines_entry_currency
+        FOREIGN KEY (journal_entry_id, currency)
+        REFERENCES public.journal_entries (id, currency),
+    CONSTRAINT fk_ledger_lines_account_currency
+        FOREIGN KEY (account_id, currency)
+        REFERENCES public.accounts (id, currency)
 );
 
-CREATE INDEX idx_ledger_lines_entry_id ON ledger_lines (entry_id);
-CREATE INDEX idx_ledger_lines_account_created ON ledger_lines (account_id, created_at DESC) 
-    INCLUDE (direction, amount_paise, balance_after_paise);
+CREATE INDEX ix_ledger_lines_journal_entry ON public.ledger_lines (journal_entry_id);
+CREATE INDEX ix_ledger_lines_account ON public.ledger_lines (account_id);
 
--- 4. OUTBOX EVENTS TABLE (Transactional Outbox Pattern for Kafka Streaming)
-CREATE TABLE outbox_events (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    aggregate_type VARCHAR(64) NOT NULL,
-    aggregate_id VARCHAR(128) NOT NULL,
-    event_type VARCHAR(64) NOT NULL,
-    payload JSONB NOT NULL,
-    published BOOLEAN NOT NULL DEFAULT FALSE,
-    status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PUBLISHED', 'PROCESSED', 'FAILED')),
-    retry_count INT NOT NULL DEFAULT 0,
-    error_message TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    published_at TIMESTAMPTZ,
-    processed_at TIMESTAMPTZ
-);
+-- ---------------------------------------------------------------------------
+-- Stamp the creating transaction on every entry (overrides client values).
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public.stamp_journal_entry() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.created_at := transaction_timestamp();
+    NEW.created_xid := pg_current_xact_id();
+    RETURN NEW;
+END;
+$$;
 
-CREATE INDEX idx_outbox_events_unpublished ON outbox_events (created_at ASC) WHERE published = FALSE;
-CREATE INDEX idx_outbox_events_pending ON outbox_events (created_at ASC) WHERE status = 'PENDING';
+CREATE TRIGGER trg_journal_entries_stamp
+    BEFORE INSERT ON public.journal_entries
+    FOR EACH ROW EXECUTE FUNCTION public.stamp_journal_entry();
 
--- 5. INBOX PROCESSED EVENTS TABLE (Idempotent Consumer Deduplication)
-CREATE TABLE inbox_processed_events (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    event_id UUID NOT NULL,
-    message_id VARCHAR(128) NOT NULL,
-    consumer_group VARCHAR(64) NOT NULL,
-    event_type VARCHAR(64) NOT NULL,
-    processed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT uq_inbox_event UNIQUE (event_id, consumer_group)
-);
+-- ---------------------------------------------------------------------------
+-- Seal committed entries: lines may only be added by the creating transaction.
+-- Both xid and timestamp must match, so an xid reused after a dump/restore
+-- into a new cluster cannot reopen an old entry. Savepoints are unaffected
+-- because pg_current_xact_id() returns the top-level transaction id.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public.guard_ledger_line_insert() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    -- Fails closed: an entry that is missing or not yet visible is also refused.
+    PERFORM 1
+       FROM public.journal_entries e
+      WHERE e.id = NEW.journal_entry_id
+        AND e.created_xid = pg_current_xact_id()
+        AND e.created_at = transaction_timestamp();
 
-CREATE INDEX idx_inbox_events_event_id ON inbox_processed_events (event_id);
-CREATE INDEX idx_inbox_events_lookup ON inbox_processed_events (message_id, consumer_group);
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'journal entry % was not created by this transaction; lines cannot be added',
+            NEW.journal_entry_id
+            USING ERRCODE = 'LC004';
+    END IF;
+    RETURN NEW;
+END;
+$$;
 
--- 6. PAYMENT HOLDS TABLE (Two-Phase Authorization & Capture Engine)
-CREATE TABLE payment_holds (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    account_id UUID NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
-    destination_account_id UUID REFERENCES accounts(id) ON DELETE RESTRICT,
-    amount_paise BIGINT NOT NULL CHECK (amount_paise > 0),
-    status VARCHAR(20) NOT NULL DEFAULT 'HELD' CHECK (status IN ('HELD', 'CAPTURED', 'VOIDED')),
-    reference VARCHAR(256),
-    journal_entry_id UUID REFERENCES journal_entries(id),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
+CREATE TRIGGER trg_ledger_lines_guard_insert
+    BEFORE INSERT ON public.ledger_lines
+    FOR EACH ROW EXECUTE FUNCTION public.guard_ledger_line_insert();
 
-CREATE INDEX idx_payment_holds_account_id ON payment_holds (account_id);
-CREATE INDEX idx_payment_holds_status ON payment_holds (status);
-
--- ============================================================================
--- DOUBLE-ENTRY CONSTRAINT TRIGGER FUNCTION
--- Rejects any transaction where SUM(DEBIT) != SUM(CREDIT) for an entry_id.
--- Configured as DEFERRABLE INITIALLY DEFERRED so all lines can be inserted
--- before validating the balanced ledger invariant upon COMMIT.
--- ============================================================================
-CREATE OR REPLACE FUNCTION fn_verify_double_entry_balance()
-RETURNS TRIGGER AS $$
+-- ---------------------------------------------------------------------------
+-- Deferred check at COMMIT: at least 2 lines, and debits = credits.
+-- Attached to BOTH tables: the entry trigger catches entries with no lines;
+-- the line trigger re-checks lines added after an early
+-- SET CONSTRAINTS ... IMMEDIATE.
+-- No cross-transaction race: only the creating transaction can add lines.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public.assert_journal_entry_balanced() RETURNS trigger
+LANGUAGE plpgsql AS $$
 DECLARE
     v_entry_id UUID;
-    v_debit_sum BIGINT;
-    v_credit_sum BIGINT;
-    v_line_count INT;
+    v_lines    BIGINT;
+    v_debits   NUMERIC;
+    v_credits  NUMERIC;
 BEGIN
-    IF (TG_OP = 'DELETE') THEN
-        v_entry_id := OLD.entry_id;
+    IF TG_TABLE_NAME = 'journal_entries' THEN
+        v_entry_id := NEW.id;
     ELSE
-        v_entry_id := NEW.entry_id;
+        v_entry_id := NEW.journal_entry_id;
     END IF;
 
-    -- Aggregate debits and credits for this entry_id
-    SELECT 
-        COUNT(*),
-        COALESCE(SUM(CASE WHEN direction = 'DEBIT' THEN amount_paise ELSE 0 END), 0),
-        COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount_paise ELSE 0 END), 0)
-    INTO v_line_count, v_debit_sum, v_credit_sum
-    FROM ledger_lines
-    WHERE entry_id = v_entry_id;
+    SELECT count(*),
+           COALESCE(sum(amount) FILTER (WHERE direction = 'DEBIT'), 0),
+           COALESCE(sum(amount) FILTER (WHERE direction = 'CREDIT'), 0)
+      INTO v_lines, v_debits, v_credits
+      FROM public.ledger_lines
+     WHERE journal_entry_id = v_entry_id;
 
-    -- If lines exist, enforce double-entry invariants
-    IF v_line_count > 0 THEN
-        IF v_line_count < 2 THEN
-            RAISE EXCEPTION 'Double-entry violation: entry_id % has only % line(s); minimum 2 required.',
-                v_entry_id, v_line_count
-                USING ERRCODE = 'check_violation';
-        END IF;
-
-        IF v_debit_sum <> v_credit_sum THEN
-            RAISE EXCEPTION 'Double-entry balance violation: entry_id % total debits (% paise) != total credits (% paise).',
-                v_entry_id, v_debit_sum, v_credit_sum
-                USING ERRCODE = 'check_violation';
-        END IF;
+    IF v_lines < 2 THEN
+        RAISE EXCEPTION 'journal entry % has % line(s); at least 2 are required', v_entry_id, v_lines
+            USING ERRCODE = 'LC002';
     END IF;
 
+    IF v_debits <> v_credits THEN
+        RAISE EXCEPTION 'journal entry % is unbalanced: debits=% credits=%',
+            v_entry_id, v_debits, v_credits
+            USING ERRCODE = 'LC001';
+    END IF;
     RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$;
 
-CREATE CONSTRAINT TRIGGER trg_verify_double_entry
-AFTER INSERT OR UPDATE OR DELETE ON ledger_lines
-DEFERRABLE INITIALLY DEFERRED
-FOR EACH ROW
-EXECUTE FUNCTION fn_verify_double_entry_balance();
+CREATE CONSTRAINT TRIGGER trg_journal_entries_balanced
+    AFTER INSERT ON public.journal_entries
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION public.assert_journal_entry_balanced();
+
+CREATE CONSTRAINT TRIGGER trg_ledger_lines_balanced
+    AFTER INSERT ON public.ledger_lines
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION public.assert_journal_entry_balanced();
+
+-- ---------------------------------------------------------------------------
+-- Immutability. Statement-level, so even a statement matching no rows fails.
+-- ---------------------------------------------------------------------------
+CREATE FUNCTION public.reject_ledger_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '% on % is forbidden: the ledger is append-only', TG_OP, TG_TABLE_NAME
+        USING ERRCODE = 'LC003';
+END;
+$$;
+
+CREATE TRIGGER trg_journal_entries_immutable
+    BEFORE UPDATE OR DELETE OR TRUNCATE ON public.journal_entries
+    FOR EACH STATEMENT EXECUTE FUNCTION public.reject_ledger_mutation();
+
+CREATE TRIGGER trg_ledger_lines_immutable
+    BEFORE UPDATE OR DELETE OR TRUNCATE ON public.ledger_lines
+    FOR EACH STATEMENT EXECUTE FUNCTION public.reject_ledger_mutation();
+
+CREATE TRIGGER trg_accounts_no_truncate
+    BEFORE TRUNCATE ON public.accounts
+    FOR EACH STATEMENT EXECUTE FUNCTION public.reject_ledger_mutation();
+
+-- Keep the mutation blockers active under session_replication_role = replica.
+ALTER TABLE public.journal_entries ENABLE ALWAYS TRIGGER trg_journal_entries_immutable;
+ALTER TABLE public.ledger_lines ENABLE ALWAYS TRIGGER trg_ledger_lines_immutable;
+ALTER TABLE public.accounts ENABLE ALWAYS TRIGGER trg_accounts_no_truncate;
