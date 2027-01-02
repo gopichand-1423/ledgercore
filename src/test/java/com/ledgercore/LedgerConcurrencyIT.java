@@ -76,6 +76,7 @@ class LedgerConcurrencyIT extends ApiTestSupport {
 
         List<Integer> statuses = race(12, i -> client.post()
                 .uri(ENTRIES + "/{id}/reverse", original.id())
+                .header(KEY_HEADER, newKey())
                 .exchange()
                 .returnResult().getStatus().value());
 

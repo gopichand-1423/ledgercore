@@ -183,7 +183,7 @@ class LedgerSchemaInvariantsIT {
     @ValueSource(strings = {
         "TRUNCATE ledger_lines",
         "TRUNCATE journal_entries CASCADE",
-        "TRUNCATE journal_entries, ledger_lines",
+        "TRUNCATE journal_entries, ledger_lines, idempotency_keys",
         "TRUNCATE accounts CASCADE"
     })
     void truncateIsRejected(String sql) throws SQLException {

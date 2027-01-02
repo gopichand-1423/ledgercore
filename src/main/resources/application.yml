@@ -6,6 +6,15 @@ spring:
     url: ${LEDGER_DB_URL:jdbc:postgresql://localhost:5432/ledgercore}
     username: ${LEDGER_DB_USERNAME:ledgercore}
     password: ${LEDGER_DB_PASSWORD:ledgercore}
+  data:
+    redis:
+      # Local defaults match docker-compose.yml. Override through the environment elsewhere.
+      host: ${LEDGER_REDIS_HOST:localhost}
+      port: ${LEDGER_REDIS_PORT:6379}
+      timeout: 2s
+      connect-timeout: 2s
+      repositories:
+        enabled: false
   jpa:
     open-in-view: false
     hibernate:
@@ -19,3 +28,10 @@ spring:
     datatype:
       enum:
         fail-on-numbers-for-enums: true
+
+ledgercore:
+  idempotency:
+    # How long a claim blocks duplicates if its owner dies without cleaning up.
+    lock-ttl: 30s
+    # How long a response is replayed from Redis. After that it is rebuilt from PostgreSQL.
+    completed-ttl: 24h

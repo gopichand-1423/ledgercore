@@ -61,6 +61,30 @@ public class LedgerException extends RuntimeException {
         return rule("amount-overflow", "Amounts exceed the supported range");
     }
 
+    public static LedgerException idempotencyKeyRequired() {
+        return new LedgerException(HttpStatus.BAD_REQUEST, "idempotency-key-required",
+                "The Idempotency-Key header is required");
+    }
+
+    public static LedgerException invalidIdempotencyKey() {
+        return new LedgerException(HttpStatus.BAD_REQUEST, "invalid-idempotency-key",
+                "Idempotency-Key must be 1 to 255 visible ASCII characters");
+    }
+
+    public static LedgerException idempotencyKeyReuse() {
+        return rule("idempotency-key-reuse", "This Idempotency-Key was used for a different request");
+    }
+
+    public static LedgerException requestInProgress() {
+        return new LedgerException(HttpStatus.CONFLICT, "idempotency-request-in-progress",
+                "A request with this Idempotency-Key is still being processed; retry shortly");
+    }
+
+    public static LedgerException idempotencyUnavailable() {
+        return new LedgerException(HttpStatus.SERVICE_UNAVAILABLE, "idempotency-unavailable",
+                "The request cannot be accepted right now; retry with the same Idempotency-Key");
+    }
+
     private static LedgerException rule(String code, String detail) {
         return new LedgerException(HttpStatus.UNPROCESSABLE_CONTENT, code, detail);
     }

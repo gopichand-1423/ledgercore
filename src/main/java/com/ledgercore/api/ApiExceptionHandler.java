@@ -22,10 +22,14 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
     @ExceptionHandler(LedgerException.class)
-    ProblemDetail handleLedger(LedgerException e) {
+    ResponseEntity<ProblemDetail> handleLedger(LedgerException e) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(e.status(), e.getMessage());
         problem.setType(URI.create("urn:ledgercore:problem:" + e.code()));
-        return problem;
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(e.status());
+        if (e.code().equals("idempotency-request-in-progress") || e.status() == HttpStatus.SERVICE_UNAVAILABLE) {
+            response.header(HttpHeaders.RETRY_AFTER, "1");
+        }
+        return response.body(problem);
     }
 
     @ExceptionHandler(Exception.class)
