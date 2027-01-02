@@ -1,6 +1,6 @@
 # LedgerCore
 
-Phase 0: schema, database-enforced invariants, and their tests.
+Phase 1: account provisioning, posting and reversal API on the Phase 0 ledger schema.
 
     mvn -B verify          # needs Docker
     docker compose up -d   # then: mvn spring-boot:run
