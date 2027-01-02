@@ -24,6 +24,7 @@ abstract class ApiTestSupport {
 
     static final String ACCOUNTS = "/api/v1/accounts";
     static final String ENTRIES = "/api/v1/journal-entries";
+    static final String KEY_HEADER = "Idempotency-Key";
 
     @Autowired
     RestTestClient client;
@@ -60,6 +61,7 @@ abstract class ApiTestSupport {
 
     EntryResponse post(PostEntryRequest request) {
         return client.post().uri(ENTRIES)
+                .header(KEY_HEADER, newKey())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .exchange()
@@ -70,10 +72,15 @@ abstract class ApiTestSupport {
 
     int postStatus(PostEntryRequest request) {
         return client.post().uri(ENTRIES)
+                .header(KEY_HEADER, newKey())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .exchange()
                 .returnResult().getStatus().value();
+    }
+
+    static String newKey() {
+        return UUID.randomUUID().toString();
     }
 
     static PostEntryRequest entry(LineDto... lines) {

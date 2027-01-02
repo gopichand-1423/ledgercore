@@ -68,7 +68,7 @@ class LedgerPostingIT extends ApiTestSupport {
         UUID to = account(AccountType.ASSET, false);
         EntryResponse original = post(entry(debit(to, 200), credit(from, 200)));
 
-        EntryResponse reversal = client.post().uri(ENTRIES + "/{id}/reverse", original.id())
+        EntryResponse reversal = client.post().uri(ENTRIES + "/{id}/reverse", original.id()).header(KEY_HEADER, newKey())
                 .exchange()
                 .expectStatus().isCreated()
                 .expectBody(EntryResponse.class)
@@ -80,7 +80,7 @@ class LedgerPostingIT extends ApiTestSupport {
         assertThat(balance(to)).isZero();
 
         // Must report the duplicate, not the now-empty destination account.
-        client.post().uri(ENTRIES + "/{id}/reverse", original.id())
+        client.post().uri(ENTRIES + "/{id}/reverse", original.id()).header(KEY_HEADER, newKey())
                 .exchange()
                 .expectStatus().isEqualTo(422)
                 .expectBody()
@@ -95,7 +95,7 @@ class LedgerPostingIT extends ApiTestSupport {
         EntryResponse original = post(entry(debit(to, 100), credit(from, 100)));
         post(entry(debit(elsewhere, 100), credit(to, 100)));
 
-        client.post().uri(ENTRIES + "/{id}/reverse", original.id())
+        client.post().uri(ENTRIES + "/{id}/reverse", original.id()).header(KEY_HEADER, newKey())
                 .exchange()
                 .expectStatus().isEqualTo(422);
         assertThat(balance(from)).isZero();
@@ -143,7 +143,7 @@ class LedgerPostingIT extends ApiTestSupport {
         UUID from = fundedAsset(100);
         client.get().uri(ACCOUNTS + "/{id}", UUID.randomUUID()).exchange().expectStatus().isNotFound();
         client.get().uri(ENTRIES + "/{id}", UUID.randomUUID()).exchange().expectStatus().isNotFound();
-        client.post().uri(ENTRIES + "/{id}/reverse", UUID.randomUUID()).exchange().expectStatus().isNotFound();
+        client.post().uri(ENTRIES + "/{id}/reverse", UUID.randomUUID()).header(KEY_HEADER, newKey()).exchange().expectStatus().isNotFound();
         assertThat(postStatus(entry(debit(UUID.randomUUID(), 1), credit(from, 1)))).isEqualTo(404);
     }
 
@@ -222,6 +222,7 @@ class LedgerPostingIT extends ApiTestSupport {
 
     private void expectRule(PostEntryRequest request, String code) {
         client.post().uri(ENTRIES)
+                .header(KEY_HEADER, newKey())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(request)
                 .exchange()
@@ -233,6 +234,7 @@ class LedgerPostingIT extends ApiTestSupport {
 
     private void expectBadRequest(String body) {
         client.post().uri(ENTRIES)
+                .header(KEY_HEADER, newKey())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(body)
                 .exchange()

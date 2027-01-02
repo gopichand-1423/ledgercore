@@ -27,6 +27,11 @@ Java 25, Spring Boot 4.2.1, PostgreSQL 16, Flyway, Maven.
 - `PostingService` is the only write path into the ledger.
 - `accounts.balance` is maintained by database triggers; application code never writes it.
 
+## Idempotency (Phase 2 onwards)
+- Journal writes require `Idempotency-Key` and go through `IdempotentRequests` then `IdempotentPosting`.
+- Redis is the fast path only. `idempotency_keys`, written in the entry's transaction, is the guarantee.
+- Never change the fingerprint encoding: fingerprints are stored permanently.
+
 ## Persistence
 - Schema changes only through new Flyway migrations. Never edit an applied one.
 - `ddl-auto=validate`, `open-in-view=false`.
