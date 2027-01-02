@@ -2,6 +2,7 @@ package com.ledgercore.journal;
 
 import com.ledgercore.account.AccountType;
 import com.ledgercore.api.LedgerException;
+import com.ledgercore.outbox.OutboxWriter;
 import java.time.OffsetDateTime;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -20,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
  * The only write path into the ledger. Order within one transaction:
  * lock accounts (ascending id), validate under the locks, insert, commit.
  * PostgreSQL re-checks every invariant; the checks here give clean API errors.
+ * The outbox event is written in the same transaction as the entry.
  */
 @Service
 public class PostingService {
@@ -32,8 +34,11 @@ public class PostingService {
 
     private final JdbcClient jdbc;
 
-    public PostingService(JdbcClient jdbc) {
+    private final OutboxWriter outbox;
+
+    public PostingService(JdbcClient jdbc, OutboxWriter outbox) {
         this.jdbc = jdbc;
+        this.outbox = outbox;
     }
 
     // READ COMMITTED matters: a waiter on FOR UPDATE must then see the new balance.
@@ -122,7 +127,9 @@ public class PostingService {
                     .param(line.amount())
                     .update();
         }
-        return get(id);
+        EntryResponse entry = get(id);
+        outbox.append(entry);
+        return entry;
     }
 
     /** One statement per account, so the lock order is exactly the loop order. */
