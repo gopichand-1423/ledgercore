@@ -1,6 +1,11 @@
 spring:
   application:
     name: ledgercore
+  task:
+    scheduling:
+      pool:
+        # So a long reconciliation cannot delay the outbox relay.
+        size: 2
   datasource:
     # Local defaults match docker-compose.yml. Override through the environment elsewhere.
     url: ${LEDGER_DB_URL:jdbc:postgresql://localhost:5432/ledgercore}
@@ -60,3 +65,15 @@ ledgercore:
     initial-backoff: 1s
     max-backoff: 5m
     send-timeout: 10s
+  reconciliation:
+    # How long a published event may stay unsettled before it is reported.
+    settlement-grace: 5m
+    scheduling:
+      enabled: true
+      interval: 5m
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics

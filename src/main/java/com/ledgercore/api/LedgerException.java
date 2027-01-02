@@ -35,6 +35,16 @@ public class LedgerException extends RuntimeException {
         return new LedgerException(HttpStatus.NOT_FOUND, "journal-entry-not-found", "No journal entry " + id);
     }
 
+    public static LedgerException reconciliationRunNotFound(UUID id) {
+        return new LedgerException(HttpStatus.NOT_FOUND, "reconciliation-run-not-found",
+                "No reconciliation run " + id);
+    }
+
+    public static LedgerException noReconciliationRuns() {
+        return new LedgerException(HttpStatus.NOT_FOUND, "reconciliation-run-not-found",
+                "No reconciliation has run yet");
+    }
+
     public static LedgerException duplicateAccountCode(String accountCode) {
         return new LedgerException(HttpStatus.CONFLICT, "duplicate-account-code",
                 "Account code already exists: " + accountCode);

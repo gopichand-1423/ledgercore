@@ -53,5 +53,18 @@ Java 25, Spring Boot 4.2.1, PostgreSQL 16, Flyway, Maven.
 - Every DB invariant has a test that proves rejection, asserting the SQLSTATE.
 - Tests that depend on commit-time triggers must not be `@Transactional`.
 
+## Reconciliation (Phase 4)
+- Checks run in one `REPEATABLE READ, READ ONLY` transaction; results are written in another.
+- Reconciliation only reports. It never repairs ledger data.
+- `reconciliation_runs` and `reconciliation_findings` are append-only.
+- Tests may bypass triggers to simulate corruption, and must restore what they change. Application code never does.
+
+## Status
+- [x] Phase 0: schema and database invariants
+- [x] Phase 1: posting API and concurrency
+- [x] Phase 2: idempotency
+- [x] Phase 3: transactional outbox, Kafka, settlement
+- [x] Phase 4: reconciliation, observability, end-to-end tests
+
 ## Process
 - One phase at a time; the next starts only after CI is green.
