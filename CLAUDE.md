@@ -24,10 +24,13 @@ Java 25, Spring Boot 4.2.1, PostgreSQL 16, Flyway, Maven.
 - Order by id in SQL, or by canonical UUID string in Java. Do NOT use `UUID.compareTo`:
   it compares signed longs and disagrees with PostgreSQL's ordering.
 
+- `PostingService` is the only write path into the ledger.
+- `accounts.balance` is maintained by database triggers; application code never writes it.
+
 ## Persistence
 - Schema changes only through new Flyway migrations. Never edit an applied one.
 - `ddl-auto=validate`, `open-in-view=false`.
-- Ledger entities must be insert-only (`@Immutable`); no cascading updates or deletes.
+- Ledger reads and writes use `JdbcClient` with explicit SQL, so lock and statement order are visible.
 
 ## Spring Boot 4 / Testcontainers 2
 - Focused starters (`spring-boot-starter-webmvc`, `-flyway`, ...).

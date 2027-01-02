@@ -10,3 +10,12 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate
+  jackson:
+    # Strict money input: never truncate 10.5 to 10, guess an enum from a number,
+    # or silently ignore a misspelt field.
+    deserialization:
+      accept-float-as-int: false
+      fail-on-unknown-properties: true
+    datatype:
+      enum:
+        fail-on-numbers-for-enums: true
