@@ -1,0 +1,408 @@
+openapi: 3.1.0
+info:
+  title: LedgerCore API
+  version: 0.1.0
+  description: >-
+    Double-entry ledger and clearing engine. All amounts are 64-bit integers in minor units.
+    Unknown JSON fields and fractional amounts are rejected. Errors are RFC 9457 problem details.
+    There is no authentication. Browser tools lose precision above 2^53.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /
+tags:
+  - name: Accounts
+  - name: Journal entries
+  - name: Reconciliation
+  - name: Operations
+paths:
+  /api/v1/accounts:
+    post:
+      tags: [Accounts]
+      operationId: createAccount
+      summary: Create an account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateAccountRequest'}
+            example: {name: Cash, type: ASSET, currency: INR}
+      responses:
+        '201':
+          description: Created
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '409': {$ref: '#/components/responses/DuplicateAccountCode'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '500': {$ref: '#/components/responses/Unexpected'}
+  /api/v1/accounts/{id}:
+    get:
+      tags: [Accounts]
+      operationId: getAccount
+      summary: Account and balance
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Unexpected'}
+  /api/v1/journal-entries:
+    post:
+      tags: [Journal entries]
+      operationId: postJournalEntry
+      summary: Post a balanced entry
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PostEntryRequest'}
+            example:
+              currency: INR
+              description: Opening capital
+              lines:
+                - {accountId: 00000000-0000-0000-0000-000000000001, direction: DEBIT, amount: 10000}
+                - {accountId: 00000000-0000-0000-0000-000000000002, direction: CREDIT, amount: 10000}
+      responses:
+        '201': {$ref: '#/components/responses/EntryCreated'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/InProgress'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '422': {$ref: '#/components/responses/RuleViolation'}
+        '500': {$ref: '#/components/responses/Unexpected'}
+        '503': {$ref: '#/components/responses/IdempotencyUnavailable'}
+  /api/v1/journal-entries/{id}:
+    get:
+      tags: [Journal entries]
+      operationId: getJournalEntry
+      summary: Fetch an entry
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/EntryResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Unexpected'}
+  /api/v1/journal-entries/{id}/reverse:
+    post:
+      tags: [Journal entries]
+      operationId: reverseJournalEntry
+      summary: Reverse an entry
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReverseEntryRequest'}
+            example: {description: Posted in error}
+      responses:
+        '201': {$ref: '#/components/responses/EntryCreated'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/InProgress'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '422': {$ref: '#/components/responses/RuleViolation'}
+        '500': {$ref: '#/components/responses/Unexpected'}
+        '503': {$ref: '#/components/responses/IdempotencyUnavailable'}
+  /api/v1/journal-entries/{id}/settlement:
+    get:
+      tags: [Journal entries]
+      operationId: getSettlement
+      summary: Settlement status
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SettlementResponse'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Unexpected'}
+  /api/v1/reconciliation/runs:
+    post:
+      tags: [Reconciliation]
+      operationId: runReconciliation
+      summary: Reconcile now
+      responses:
+        '201':
+          description: Run stored. Drift is reported in the body, not as an error status.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReconciliationReport'}
+        '500': {$ref: '#/components/responses/Unexpected'}
+  /api/v1/reconciliation/runs/latest:
+    get:
+      tags: [Reconciliation]
+      operationId: getLatestReconciliationRun
+      summary: Most recent run
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReconciliationReport'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Unexpected'}
+  /api/v1/reconciliation/runs/{id}:
+    get:
+      tags: [Reconciliation]
+      operationId: getReconciliationRun
+      summary: A past run and its findings
+      parameters:
+        - {$ref: '#/components/parameters/Id'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReconciliationReport'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/Unexpected'}
+  /actuator/health:
+    get:
+      tags: [Operations]
+      operationId: health
+      summary: Health
+      responses:
+        '200': {description: Healthy}
+        '503': {description: A component is down}
+  /actuator/metrics/{name}:
+    get:
+      tags: [Operations]
+      operationId: metric
+      summary: One metric
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+          example: ledgercore.reconciliation.drift
+      responses:
+        '200': {description: OK}
+        '404': {description: Unknown metric}
+components:
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 1 to 255 visible ASCII characters. Reuse it only to retry the identical request.
+      schema: {type: string, minLength: 1, maxLength: 255, pattern: '^[!-~]+$'}
+  headers:
+    Location:
+      description: Path of the created resource
+      schema: {type: string}
+    RetryAfter:
+      description: Seconds to wait before retrying
+      schema: {type: integer}
+  responses:
+    EntryCreated:
+      description: Created, or a replay of the original response
+      headers:
+        Location: {$ref: '#/components/headers/Location'}
+        Idempotency-Replayed:
+          description: Present with value "true" only on a replay
+          schema: {type: string, const: 'true'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/EntryResponse'}
+    BadRequest:
+      description: >-
+        invalid-request, idempotency-key-required, invalid-idempotency-key,
+        or malformed input (no type)
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ProblemDetail'}
+    NotFound:
+      description: account-not-found, journal-entry-not-found or reconciliation-run-not-found
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ProblemDetail'}
+    DuplicateAccountCode:
+      description: duplicate-account-code
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ProblemDetail'}
+    InProgress:
+      description: idempotency-request-in-progress
+      headers:
+        Retry-After: {$ref: '#/components/headers/RetryAfter'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ProblemDetail'}
+    UnsupportedMediaType:
+      description: Content-Type is not application/json
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ProblemDetail'}
+    RuleViolation:
+      description: >-
+        unbalanced-entry, currency-mismatch, insufficient-funds, duplicate-reversal,
+        amount-overflow or idempotency-key-reuse
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ProblemDetail'}
+    IdempotencyUnavailable:
+      description: idempotency-unavailable; retry with the same Idempotency-Key
+      headers:
+        Retry-After: {$ref: '#/components/headers/RetryAfter'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ProblemDetail'}
+    Unexpected:
+      description: Unexpected error
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/ProblemDetail'}
+  schemas:
+    AccountType:
+      type: string
+      enum: [ASSET, LIABILITY, EQUITY, REVENUE, EXPENSE]
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+    CreateAccountRequest:
+      type: object
+      additionalProperties: false
+      required: [name, type, currency]
+      properties:
+        code:
+          type: [string, 'null']
+          pattern: '^[A-Za-z0-9._:-]{1,64}$'
+          description: Generated when absent
+        name: {type: string, minLength: 1, maxLength: 200}
+        type: {$ref: '#/components/schemas/AccountType'}
+        currency:
+          $ref: '#/components/schemas/Currency'
+          description: ISO 4217 code
+        allowNegative: {type: [boolean, 'null'], default: false}
+    AccountResponse:
+      type: object
+      required: [id, code, name, type, currency, allowNegative, balance, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        code: {type: string}
+        name: {type: string}
+        type: {$ref: '#/components/schemas/AccountType'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        allowNegative: {type: boolean}
+        balance: {type: integer, format: int64, description: 'Minor units, on the normal side'}
+        createdAt: {type: string, format: date-time}
+    LineDto:
+      type: object
+      additionalProperties: false
+      required: [accountId, direction, amount]
+      properties:
+        accountId: {type: string, format: uuid}
+        direction: {type: string, enum: [DEBIT, CREDIT]}
+        amount: {type: integer, format: int64, minimum: 1, description: Minor units}
+    PostEntryRequest:
+      type: object
+      additionalProperties: false
+      required: [currency, description, lines]
+      properties:
+        currency: {$ref: '#/components/schemas/Currency'}
+        description: {type: string, minLength: 1, maxLength: 500}
+        lines:
+          type: array
+          minItems: 2
+          maxItems: 100
+          items: {$ref: '#/components/schemas/LineDto'}
+    ReverseEntryRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        description: {type: [string, 'null'], maxLength: 500}
+    EntryResponse:
+      type: object
+      required: [id, currency, description, reversesEntryId, createdAt, lines]
+      properties:
+        id: {type: string, format: uuid}
+        currency: {$ref: '#/components/schemas/Currency'}
+        description: {type: string}
+        reversesEntryId: {type: [string, 'null'], format: uuid}
+        createdAt: {type: string, format: date-time}
+        lines:
+          type: array
+          items: {$ref: '#/components/schemas/LineDto'}
+    SettlementResponse:
+      type: object
+      required: [journalEntryId, status, eventId, settledAt]
+      properties:
+        journalEntryId: {type: string, format: uuid}
+        status: {type: string, enum: [PENDING, SETTLED]}
+        eventId: {type: [string, 'null'], format: uuid}
+        settledAt: {type: [string, 'null'], format: date-time}
+    ReconciliationReport:
+      type: object
+      required: [id, startedAt, completedAt, status, accountsChecked, entriesChecked, driftCount, summary, findings]
+      properties:
+        id: {type: string, format: uuid}
+        startedAt: {type: string, format: date-time}
+        completedAt: {type: string, format: date-time}
+        status: {type: string, enum: [PASSED, DRIFT_DETECTED]}
+        accountsChecked: {type: integer, format: int64}
+        entriesChecked: {type: integer, format: int64}
+        driftCount: {type: integer, format: int64}
+        summary:
+          type: object
+          additionalProperties: {type: integer, format: int64}
+        findings:
+          type: array
+          items: {$ref: '#/components/schemas/ReconciliationFinding'}
+    ReconciliationFinding:
+      type: object
+      required: [id, findingType, entityId, currency, expectedValue, actualValue, details, createdAt]
+      properties:
+        id: {type: string, format: uuid}
+        findingType:
+          type: string
+          enum: [TRIAL_BALANCE_DRIFT, ENTRY_IMBALANCE, ACCOUNT_BALANCE_DRIFT, NEGATIVE_BALANCE_VIOLATION, OUTBOX_FAILED, SETTLEMENT_MISSING]
+        entityId: {type: [string, 'null'], format: uuid}
+        currency: {type: [string, 'null']}
+        expectedValue: {type: [integer, 'null']}
+        actualValue: {type: [integer, 'null']}
+        details: {type: string}
+        createdAt: {type: string, format: date-time}
+    ProblemDetail:
+      type: object
+      properties:
+        type:
+          type: string
+          description: 'urn:ledgercore:problem:<code>; absent means about:blank'
+        title: {type: string}
+        status: {type: integer}
+        detail: {type: string}
+        instance: {type: string}
+        errors:
+          type: array
+          items: {type: string}
+          description: Field errors from bean validation
