@@ -15,6 +15,21 @@ spring:
       connect-timeout: 2s
       repositories:
         enabled: false
+  kafka:
+    # Local default matches docker-compose.yml. Override through the environment elsewhere.
+    bootstrap-servers: ${LEDGER_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: ledgercore-settlement
+      auto-offset-reset: earliest
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        # Bounded, and all below ledgercore.outbox.send-timeout, because the relay
+        # holds row locks while it waits.
+        max.block.ms: 5000
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 8000
   jpa:
     open-in-view: false
     hibernate:
@@ -35,3 +50,13 @@ ledgercore:
     lock-ttl: 30s
     # How long a response is replayed from Redis. After that it is rebuilt from PostgreSQL.
     completed-ttl: 24h
+  outbox:
+    topic: ledger.events
+    scheduling-enabled: true
+    poll-interval: 500ms
+    batch-size: 100
+    # Total publish attempts before an event is marked FAILED.
+    max-attempts: 10
+    initial-backoff: 1s
+    max-backoff: 5m
+    send-timeout: 10s

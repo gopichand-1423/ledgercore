@@ -32,6 +32,12 @@ Java 25, Spring Boot 4.2.1, PostgreSQL 16, Flyway, Maven.
 - Redis is the fast path only. `idempotency_keys`, written in the entry's transaction, is the guarantee.
 - Never change the fingerprint encoding: fingerprints are stored permanently.
 
+## Events (Phase 3 onwards)
+- `PostingService` writes the outbox row in the entry's transaction. Nothing else publishes ledger events.
+- `OutboxPublisher` claims rows with `FOR UPDATE SKIP LOCKED` and marks them only after the broker acknowledges.
+- Delivery is at least once, so every consumer must be idempotent through a database constraint.
+- One event per entry, keyed by entry id. No ordering is guaranteed between an entry and its reversal.
+
 ## Persistence
 - Schema changes only through new Flyway migrations. Never edit an applied one.
 - `ddl-auto=validate`, `open-in-view=false`.
